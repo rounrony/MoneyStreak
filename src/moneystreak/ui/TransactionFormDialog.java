@@ -69,6 +69,17 @@ public class TransactionFormDialog extends JDialog {
             memoField.setText(editing.getMemo());
         } else {
             dateField.setText((defaultDate != null ? defaultDate : LocalDate.now()).toString());
+            // F2 자동 분류: 메모 입력을 마치면(포커스 아웃) 키워드 매칭 결과로 카테고리를 자동 선택한다.
+            // 신규 입력일 때만 동작하며, 선택 후에도 사용자가 직접 콤보박스에서 다시 고를 수 있다.
+            memoField.addFocusListener(new java.awt.event.FocusAdapter() {
+                @Override
+                public void focusLost(java.awt.event.FocusEvent e) {
+                    String memo = memoField.getText().trim();
+                    if (!memo.isEmpty()) {
+                        categoryBox.setSelectedItem(classifier.classify(memo));
+                    }
+                }
+            });
         }
 
         setSize(560, 520);
@@ -151,6 +162,10 @@ public class TransactionFormDialog extends JDialog {
             String category = (String) categoryBox.getSelectedItem();
             if (category == null) category = AutoClassifier.UNCATEGORIZED;
             long amount = Long.parseLong(amountField.getText().trim());
+            if (amount < 1) {
+                JOptionPane.showMessageDialog(this, "금액은 1 이상 입력해주세요", "입력 오류", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
             String memo = memoField.getText().trim();
 
             if (editing == null) {

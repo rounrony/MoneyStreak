@@ -25,6 +25,9 @@ public class GroupPanel extends JPanel {
 
     public GroupPanel(ShareManager shareManager) {
         this.shareManager = shareManager;
+        if (shareManager.getMyNickname() != null) {
+            nicknameField.setText(shareManager.getMyNickname());
+        }
 
         setLayout(new BorderLayout());
         setBackground(Theme.APP_BACKGROUND);
@@ -133,6 +136,7 @@ public class GroupPanel extends JPanel {
         if (result == JFileChooser.APPROVE_OPTION) {
             Path path = chooser.getSelectedFile().toPath();
             shareManager.exportTo(path, nicknameField.getText().trim());
+            refresh();
             JOptionPane.showMessageDialog(this, "내보내기 완료: " + path);
         }
     }
@@ -155,9 +159,14 @@ public class GroupPanel extends JPanel {
     public void refresh() {
         rankingRows.removeAll();
         int rank = 1;
-        String myNickname = nicknameField.getText().trim();
-        for (GroupRanking.Entry e : shareManager.getRanking().getEntries()) {
-            boolean isMe = e.getNickname().equals(myNickname);
+        // "(나)" 표시는 닉네임이 아니라 내보내기 시 생성된 고유 id로 판정한다 — 닉네임이
+        // 다른 사람과 우연히 겹쳐도 id가 다르므로 잘못 표시되지 않는다.
+        String myId = shareManager.getMyId();
+        String persisted = shareManager.getMyNickname();
+        String myNicknameForCard = (persisted != null) ? persisted : nicknameField.getText().trim();
+
+        for (GroupRanking.Entry entry : shareManager.getRanking().getEntries()) {
+            boolean isMe = entry.getId().equals(myId);
             JPanel row = new JPanel(new GridLayout(1, 5));
             row.setBorder(new EmptyBorder(6, 10, 6, 10));
             row.setBackground(rank % 2 == 1 ? Color.WHITE : new Color(0xF5F8FB));
@@ -165,17 +174,33 @@ public class GroupPanel extends JPanel {
             row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
             row.setAlignmentX(Component.LEFT_ALIGNMENT);
 
+            JLabel nicknameLabel = cell(entry.getNickname() + (isMe ? " (나)" : ""));
+            nicknameLabel.setToolTipText("클릭하면 이 사람을 랭킹에서 삭제합니다");
+            nicknameLabel.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            nicknameLabel.addMouseListener(new java.awt.event.MouseAdapter() {
+                @Override
+                public void mouseClicked(java.awt.event.MouseEvent me) {
+                    int confirm = JOptionPane.showConfirmDialog(GroupPanel.this,
+                            "'" + entry.getNickname() + "'님을 그룹 랭킹에서 삭제할까요?",
+                            "랭킹에서 삭제", JOptionPane.YES_NO_OPTION);
+                    if (confirm == JOptionPane.YES_OPTION) {
+                        shareManager.removeEntry(entry.getId());
+                        refresh();
+                    }
+                }
+            });
+
             row.add(cell(String.valueOf(rank)));
-            row.add(cell(e.getNickname() + (isMe ? " (나)" : "")));
-            row.add(cell(e.getTier().getDisplayName()));
-            row.add(cell(String.valueOf(e.getTierProgressScore())));
-            row.add(cell(e.getStreakDays() + "일"));
+            row.add(nicknameLabel);
+            row.add(cell(entry.getTier().getDisplayName()));
+            row.add(cell(String.valueOf(entry.getTierProgressScore())));
+            row.add(cell(entry.getStreakDays() + "일"));
             rankingRows.add(row);
             rank++;
         }
 
         String month = java.time.YearMonth.now().getMonthValue() + "월";
-        cardPreviewTitle.setText(myNickname + "의 " + month + " 절약 카드");
+        cardPreviewTitle.setText(myNicknameForCard + "의 " + month + " 절약 카드");
         cardPreviewBody.setText(shareManager.generateShareCardFooter());
 
         rankingRows.revalidate();

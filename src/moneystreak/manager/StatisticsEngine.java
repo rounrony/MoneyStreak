@@ -123,7 +123,8 @@ public class StatisticsEngine {
         List<StatEntry> result = new java.util.ArrayList<>();
         for (int i = monthsBack - 1; i >= 0; i--) {
             YearMonth m = centerMonth.minusMonths(i);
-            StatEntry entry = new StatEntry(m.getMonthValue() + "월");
+            // 연도 경계를 넘어갈 때("12월" 다음에 "1월") 구분이 안 되는 문제가 있어 연도를 포함한다.
+            StatEntry entry = new StatEntry(String.format("%02d.%02d", m.getYear() % 100, m.getMonthValue()));
             for (Transaction t : transactionManager.getByMonth(m)) {
                 if (t.getType() == Transaction.Type.INCOME) entry.addIncome(t.getAmount());
                 else entry.addExpense(t.getAmount());

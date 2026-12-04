@@ -85,6 +85,20 @@ public class BudgetManager {
     }
 
     /**
+     * 전체(총액) 한도 사용률(지출/한도, 0 이상)을 계산한다.
+     * 예산이 설정되어 있지 않거나 전체 한도를 설정하지 않았으면 null을 반환한다.
+     * 예산 경고 배너/진행률 바가 카테고리별 한도만 보고 전체 한도는 놓치는 문제가 있어서 추가했다.
+     */
+    public Double getTotalUsageRatio(YearMonth month, List<Transaction> monthTransactions) {
+        Budget budget = budgets.get(month);
+        if (budget == null || budget.getTotalLimit() < 0) {
+            return null;
+        }
+        long spent = sumExpense(monthTransactions, null);
+        return budget.getTotalLimit() == 0 ? 0.0 : (double) spent / budget.getTotalLimit();
+    }
+
+    /**
      * 카테고리별 한도 사용률(지출/한도, 0 이상)을 계산한다. 한도가 설정된 카테고리만 포함된다.
      * UI에서 예산 경고 배너/진행률 바를 그릴 때 사용한다.
      */

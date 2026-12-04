@@ -194,13 +194,26 @@ public class StreakManager {
     }
 
     /**
-     * 앱이 실행될 때마다 호출: 마지막으로 처리된 날짜의 다음날부터 오늘까지
-     * 하루씩 processDay를 호출해 밀린 날들을 전부 반영한다 (처음 실행이면 오늘 하루만 처리).
+     * 앱이 실행될 때마다 호출: 마지막으로 처리된 날짜의 다음날부터 "어제"까지
+     * 하루씩 processDay를 호출해 밀린 날들을 전부 반영한다.
+     *
+     * 오늘은 아직 끝나지 않은 날이라 채점 대상에서 제외한다 — 앱을 켠 그 순간에는
+     * 당연히 오늘 거래를 아직 입력하지 않았으므로, 오늘을 바로 채점해버리면 매번
+     * "기록 안 한 날"로 확정되어 버리는 문제가 있었다. 오늘의 기록 여부는 다음날
+     * 앱을 켤 때(그때는 오늘이 이미 지난 날이 되어 결과가 확정돼 있다) 채점된다.
+     * 처음 실행이면 채점할 과거 날짜가 없으므로, 어제를 기준점으로만 기록해둔다.
      */
     public void catchUpTo(LocalDate today, TransactionManager transactionManager) {
-        LocalDate from = (status.getLastProcessedDate() == null) ? today : status.getLastProcessedDate().plusDays(1);
-        LocalDate date = from;
-        while (!date.isAfter(today)) {
+        LocalDate yesterday = today.minusDays(1);
+
+        if (status.getLastProcessedDate() == null) {
+            status.setLastProcessedDate(yesterday);
+            save();
+            return;
+        }
+
+        LocalDate date = status.getLastProcessedDate().plusDays(1);
+        while (!date.isAfter(yesterday)) {
             boolean logged = transactionManager.hasActivityOn(date);
             processDay(date, logged, transactionManager.getByMonthUpTo(date));
             status.setLastProcessedDate(date);

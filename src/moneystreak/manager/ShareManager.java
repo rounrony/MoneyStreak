@@ -12,6 +12,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 서버 없이 파일(JSON) 기반으로 동작하는 그룹 경쟁 (F9).
@@ -27,6 +28,8 @@ public class ShareManager {
     private final BudgetManager budgetManager;
     private final TransactionManager transactionManager;
     private GroupRanking ranking;
+    private String myNickname; // 마지막으로 "내보내기"한 닉네임. 화면 표시용.
+    private String myId;       // 이 설치(앱)를 가리키는 고유 식별자. "(나)" 판정은 이 값으로만 한다.
 
     public ShareManager(DataStore store, StreakManager streakManager,
                          BudgetManager budgetManager, TransactionManager transactionManager) {
@@ -35,10 +38,30 @@ public class ShareManager {
         this.budgetManager = budgetManager;
         this.transactionManager = transactionManager;
         load();
+        if (myId == null) {
+            myId = UUID.randomUUID().toString();
+        }
     }
 
     public GroupRanking getRanking() {
         return ranking;
+    }
+
+    /** 마지막으로 "내보내기"한 닉네임. 아직 한 번도 내보낸 적이 없으면 null. */
+    public String getMyNickname() {
+        return myNickname;
+    }
+
+    /** 이 설치(앱)의 고유 식별자. 닉네임이 다른 사람과 겹쳐도 "나" 판정에 쓰인다. */
+    public String getMyId() {
+        return myId;
+    }
+
+    /** 랭킹에서 한 명을 제거한다 (오래된 테스트 기록 정리 등). id로 지정한다. */
+    public void removeEntry(String id) {
+        if (ranking.removeById(id)) {
+            save();
+        }
     }
 
     /** 현재 내 상태를 바탕으로 내보내기용 Entry를 만든다. */
@@ -49,6 +72,7 @@ public class ShareManager {
         Double rate = budgetManager.getComplianceRate(thisMonth, txs);
         double complianceRate = (rate == null) ? 1.0 : rate; // 예산 미설정이면 패널티 없이 1.0으로 간주
         return new GroupRanking.Entry(
+                myId,
                 nickname,
                 status.getCurrentTier(),
                 status.getTierProgressScore(),
@@ -59,7 +83,16 @@ public class ShareManager {
     /** 내 상태를 JSON 파일로 내보낸다 (파일 공유로 그룹원에게 전달). */
     public void exportTo(Path path, String nickname) {
         GroupRanking.Entry entry = buildMyEntry(nickname);
+
+        // 닉네임은 바뀔 수 있는 표시 이름일 뿐이고, "나" 판정은 myId(고유 식별자)로만 한다.
+        // 다른 사람이 보낸 파일의 닉네임이 우연히 내 닉네임과 같아도 id가 다르므로
+        // 서로의 기록을 덮어쓰지 않는다.
+        myNickname = nickname;
+        ranking.addOrUpdate(entry);
+        save();
+
         Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", entry.getId());
         m.put("nickname", entry.getNickname());
         m.put("tier", entry.getTier().name());
         m.put("tierProgressScore", entry.getTierProgressScore());
@@ -72,13 +105,18 @@ public class ShareManager {
     @SuppressWarnings("unchecked")
     public void importFrom(Path path) {
         Map<String, Object> m = (Map<String, Object>) DataStore.readFromPath(path);
+        // 이전 버전(id 없이 내보낸 파일)과의 호환을 위해, id가 없으면 새로 하나 만들어준다.
+        String id = (String) m.get("id");
+        if (id == null) {
+            id = UUID.randomUUID().toString();
+        }
         String nickname = (String) m.get("nickname");
         Tier tier = Tier.valueOf((String) m.get("tier"));
         int tierProgressScore = ((Number) m.get("tierProgressScore")).intValue();
         double complianceRate = ((Number) m.get("budgetComplianceRate")).doubleValue();
         int streakDays = ((Number) m.get("streakDays")).intValue();
 
-        GroupRanking.Entry entry = new GroupRanking.Entry(nickname, tier, tierProgressScore, complianceRate, streakDays);
+        GroupRanking.Entry entry = new GroupRanking.Entry(id, nickname, tier, tierProgressScore, complianceRate, streakDays);
         ranking.addOrUpdate(entry);
         save();
     }
@@ -108,6 +146,7 @@ public class ShareManager {
         java.util.List<Object> list = new java.util.ArrayList<>();
         for (GroupRanking.Entry e : ranking.getEntries()) {
             Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", e.getId());
             m.put("nickname", e.getNickname());
             m.put("tier", e.getTier().name());
             m.put("tierProgressScore", e.getTierProgressScore());
@@ -115,7 +154,11 @@ public class ShareManager {
             m.put("streakDays", e.getStreakDays());
             list.add(m);
         }
-        store.write(RANKING_FILE, list);
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("myId", myId);
+        root.put("myNickname", myNickname);
+        root.put("entries", list);
+        store.write(RANKING_FILE, root);
     }
 
     @SuppressWarnings("unchecked")
@@ -123,15 +166,32 @@ public class ShareManager {
         ranking = new GroupRanking();
         Object raw = store.read(RANKING_FILE);
         if (raw == null) return;
-        List<Object> list = (List<Object>) raw;
+
+        // 이전 버전 파일은 엔트리 배열 하나만 저장했다. 새 버전은 { myId, myNickname, entries } 구조.
+        List<Object> list;
+        if (raw instanceof Map) {
+            Map<String, Object> root = (Map<String, Object>) raw;
+            myId = (String) root.get("myId");
+            myNickname = (String) root.get("myNickname");
+            list = (List<Object>) root.get("entries");
+        } else {
+            list = (List<Object>) raw;
+        }
+        if (list == null) return;
+
         for (Object o : list) {
             Map<String, Object> m = (Map<String, Object>) o;
+            // 더 이전 버전(id 없이 저장된 파일)과의 호환을 위해, id가 없으면 새로 하나 만들어준다.
+            String id = (String) m.get("id");
+            if (id == null) {
+                id = UUID.randomUUID().toString();
+            }
             String nickname = (String) m.get("nickname");
             Tier tier = Tier.valueOf((String) m.get("tier"));
             int tierProgressScore = ((Number) m.get("tierProgressScore")).intValue();
             double complianceRate = ((Number) m.get("budgetComplianceRate")).doubleValue();
             int streakDays = ((Number) m.get("streakDays")).intValue();
-            ranking.addOrUpdate(new GroupRanking.Entry(nickname, tier, tierProgressScore, complianceRate, streakDays));
+            ranking.addOrUpdate(new GroupRanking.Entry(id, nickname, tier, tierProgressScore, complianceRate, streakDays));
         }
     }
 }

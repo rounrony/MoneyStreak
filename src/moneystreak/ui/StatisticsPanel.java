@@ -7,6 +7,7 @@ import moneystreak.manager.TransactionManager;
 import moneystreak.model.Budget;
 import moneystreak.model.Category;
 import moneystreak.model.StatEntry;
+import moneystreak.model.Transaction;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -33,7 +34,14 @@ public class StatisticsPanel extends JPanel {
     private final BudgetManager budgetManager;
     private final AutoClassifier classifier;
     private final TransactionManager transactionManager;
-    private YearMonth currentMonth;
+    // DashboardPanel.calendarMonth와 동일한 이유로, 절대 YearMonth 대신 "오늘로부터 몇 달
+    // 이동했는지"만 저장한다. 앱을 켜둔 채로 자정(월 경계)을 넘겨도 "이번 달" 기준이 항상
+    // 실제 오늘 기준으로 재계산된다.
+    private int monthOffset = 0;
+
+    private YearMonth currentMonth() {
+        return YearMonth.now().plusMonths(monthOffset);
+    }
 
     private PeriodMode mode = PeriodMode.WEEKLY;
     private LocalDate customFrom = YearMonth.now().atDay(1);
@@ -47,7 +55,6 @@ public class StatisticsPanel extends JPanel {
         this.budgetManager = budgetManager;
         this.classifier = classifier;
         this.transactionManager = transactionManager;
-        this.currentMonth = YearMonth.now();
 
         setLayout(new BorderLayout());
         setBackground(Theme.APP_BACKGROUND);
@@ -141,11 +148,11 @@ public class StatisticsPanel extends JPanel {
             controls.add(applyBtn);
         } else {
             JButton prevBtn = Theme.secondaryButton("◀ 이전달");
-            JLabel monthLabel = new JLabel(currentMonth.getYear() + "년 " + currentMonth.getMonthValue() + "월");
+            JLabel monthLabel = new JLabel(currentMonth().getYear() + "년 " + currentMonth().getMonthValue() + "월");
             monthLabel.setFont(Theme.FONT_BOLD);
             JButton nextBtn = Theme.secondaryButton("다음달 ▶");
-            prevBtn.addActionListener(e -> { currentMonth = currentMonth.minusMonths(1); refresh(); });
-            nextBtn.addActionListener(e -> { currentMonth = currentMonth.plusMonths(1); refresh(); });
+            prevBtn.addActionListener(e -> { monthOffset--; refresh(); });
+            nextBtn.addActionListener(e -> { monthOffset++; refresh(); });
             controls.add(prevBtn);
             controls.add(monthLabel);
             controls.add(nextBtn);
@@ -168,11 +175,11 @@ public class StatisticsPanel extends JPanel {
 
         switch (mode) {
             case MONTHLY:
-                periodList = statisticsEngine.getMonthlyTrend(currentMonth, 6);
+                periodList = statisticsEngine.getMonthlyTrend(currentMonth(), 6);
                 tableTitle = "최근 6개월 내역 (표)";
                 trendTitle = "최근 6개월 추이 (막대)";
-                pieFrom = currentMonth.atDay(1);
-                pieTo = currentMonth.atEndOfMonth();
+                pieFrom = currentMonth().atDay(1);
+                pieTo = currentMonth().atEndOfMonth();
                 break;
             case CUSTOM:
                 periodList = statisticsEngine.getWeeklyBreakdownDated(customFrom, customTo);
@@ -183,11 +190,11 @@ public class StatisticsPanel extends JPanel {
                 break;
             case WEEKLY:
             default:
-                periodList = statisticsEngine.getWeeklyBreakdownDated(currentMonth);
+                periodList = statisticsEngine.getWeeklyBreakdownDated(currentMonth());
                 tableTitle = "주간 내역 (표)";
                 trendTitle = "기간별 추이 (막대)";
-                pieFrom = currentMonth.atDay(1);
-                pieTo = currentMonth.atEndOfMonth();
+                pieFrom = currentMonth().atDay(1);
+                pieTo = currentMonth().atEndOfMonth();
                 break;
         }
 
@@ -291,7 +298,7 @@ public class StatisticsPanel extends JPanel {
     private Theme.Card buildBudgetProgressCard() {
         Theme.Card card = new Theme.Card();
         card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-        JLabel title = Theme.sectionTitle("카테고리별 예산 진행률");
+        JLabel title = Theme.sectionTitle("예산 진행률");
         title.setAlignmentX(Component.LEFT_ALIGNMENT);
         card.add(title);
         card.add(Box.createVerticalStrut(10));
@@ -304,23 +311,30 @@ public class StatisticsPanel extends JPanel {
             return card;
         }
 
-        if (!budgetManager.hasBudget(currentMonth)) {
-            JLabel empty = new JLabel("이번 달은 예산이 설정되지 않았습니다 (선택사항). 예산을 설정하면 카테고리별 진행률이 여기에 표시됩니다.");
+        if (!budgetManager.hasBudget(currentMonth())) {
+            JLabel empty = new JLabel("이번 달은 예산이 설정되지 않았습니다 (선택사항). 예산을 설정하면 진행률이 여기에 표시됩니다.");
             empty.setForeground(Theme.TEXT_MUTED);
             empty.setAlignmentX(Component.LEFT_ALIGNMENT);
             card.add(empty);
             return card;
         }
 
-        Map<String, Double> ratios = budgetManager.getCategoryUsageRatios(currentMonth, transactionManager.getByMonth(currentMonth));
-        if (ratios.isEmpty()) {
-            JLabel empty = new JLabel("한도가 설정된 카테고리가 없습니다.");
+        List<Transaction> monthTx = transactionManager.getByMonth(currentMonth());
+        Double totalRatio = budgetManager.getTotalUsageRatio(currentMonth(), monthTx);
+        Map<String, Double> ratios = budgetManager.getCategoryUsageRatios(currentMonth(), monthTx);
+
+        if (totalRatio == null && ratios.isEmpty()) {
+            JLabel empty = new JLabel("설정된 한도가 없습니다.");
             empty.setForeground(Theme.TEXT_MUTED);
             empty.setAlignmentX(Component.LEFT_ALIGNMENT);
             card.add(empty);
             return card;
         }
 
+        if (totalRatio != null) {
+            card.add(Box.createVerticalStrut(6));
+            card.add(progressRow("전체", totalRatio));
+        }
         for (Map.Entry<String, Double> e : ratios.entrySet()) {
             card.add(Box.createVerticalStrut(6));
             card.add(progressRow(e.getKey(), e.getValue()));
@@ -373,9 +387,10 @@ public class StatisticsPanel extends JPanel {
     }
 
     private void openBudgetDialog() {
-        Budget existing = budgetManager.getBudget(currentMonth);
+        YearMonth targetMonth = currentMonth();
+        Budget existing = budgetManager.getBudget(targetMonth);
 
-        JDialog dialog = new JDialog((Frame) SwingUtilities.getWindowAncestor(this), "예산 설정 - " + currentMonth, true);
+        JDialog dialog = new JDialog((Frame) SwingUtilities.getWindowAncestor(this), "예산 설정 - " + targetMonth, true);
         dialog.getContentPane().setBackground(Theme.APP_BACKGROUND);
         Theme.Card card = new Theme.Card(new GridBagLayout());
         JPanel outer = new JPanel(new BorderLayout());
@@ -407,10 +422,26 @@ public class StatisticsPanel extends JPanel {
 
         JButton saveBtn = Theme.primaryButton("저장");
         saveBtn.addActionListener(e -> {
-            long totalLimit = parseLongOrDefault(totalField.getText(), -1);
-            Budget budget = new Budget(currentMonth, totalLimit);
+            long totalLimit = parseLimitOrUnset(totalField.getText());
+
+            // 카테고리별 한도의 합이 전체 한도를 넘으면 안 된다 (넘으면 그냥 조용히 저장되고
+            // 통계 화면에는 반영이 안 되는 문제가 있었음 — 저장 시점에 바로 막는다).
+            long categorySum = 0;
+            for (JTextField field : categoryFields.values()) {
+                long limit = parseLimitOrUnset(field.getText());
+                if (limit >= 0) categorySum += limit;
+            }
+            if (totalLimit >= 0 && categorySum > totalLimit) {
+                JOptionPane.showMessageDialog(dialog,
+                        "카테고리별 한도의 합(" + String.format("%,d", categorySum) + "원)이 전체 한도("
+                                + String.format("%,d", totalLimit) + "원)를 넘을 수 없습니다.",
+                        "입력 오류", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+
+            Budget budget = new Budget(targetMonth, totalLimit);
             for (Map.Entry<String, JTextField> fe : categoryFields.entrySet()) {
-                long limit = parseLongOrDefault(fe.getValue().getText(), -1);
+                long limit = parseLimitOrUnset(fe.getValue().getText());
                 if (limit >= 0) {
                     budget.setCategoryLimit(fe.getKey(), limit);
                 }
@@ -435,6 +466,16 @@ public class StatisticsPanel extends JPanel {
         } catch (NumberFormatException ex) {
             return def;
         }
+    }
+
+    /**
+     * 예산 한도 입력값을 파싱한다. 비어있거나, 숫자가 아니거나, 0 이하이면 전부
+     * "미설정"(-1)으로 취급한다. 0을 그대로 저장하면 진행률 계산식(limit<=0 분기)이
+     * "초과해도 0%"로 보이는 문제가 있었기 때문에, 한도는 항상 1 이상만 저장되도록 한다.
+     */
+    private long parseLimitOrUnset(String text) {
+        long v = parseLongOrDefault(text, -1);
+        return v < 1 ? -1 : v;
     }
 
     /** 가로 진행률 바. 80% 이상이면 경고색으로 표시. */

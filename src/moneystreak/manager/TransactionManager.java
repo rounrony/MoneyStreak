@@ -44,7 +44,7 @@ public class TransactionManager {
         return null;
     }
 
-    /** 기존 거래를 수정한다. 변경하지 않을 필드는 null로 넘기면 된다 (amount는 음수를 "변경 없음"으로 취급). */
+    /** 기존 거래를 수정한다. 변경하지 않을 필드는 null로 넘기면 된다. */
     public boolean update(String id, LocalDate date, Transaction.Type type, String category, Long amount, String memo) {
         Transaction t = findById(id);
         if (t == null) return false;

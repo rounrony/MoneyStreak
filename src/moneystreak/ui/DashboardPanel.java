@@ -34,7 +34,14 @@ public class DashboardPanel extends JPanel {
 
     private final JPanel contentColumn = new JPanel();
     private final TxTableModel recentModel = new TxTableModel();
-    private YearMonth calendarMonth = YearMonth.now();
+    // 절대 YearMonth를 필드에 고정해두면, 앱을 끄지 않고 자정(월 경계)을 넘기는 순간
+    // "오늘"은 다음 달로 넘어갔는데 캘린더는 예전 달에 멈춰있는 문제가 생긴다.
+    // 그래서 "오늘로부터 몇 달 이동했는지"만 저장하고, 실제 월은 매번 YearMonth.now() 기준으로 계산한다.
+    private int calendarMonthOffset = 0;
+
+    private YearMonth calendarMonth() {
+        return YearMonth.now().plusMonths(calendarMonthOffset);
+    }
 
     public DashboardPanel(Frame owner, TransactionManager transactionManager, AutoClassifier classifier,
                            BudgetManager budgetManager, StreakManager streakManager,
@@ -88,7 +95,7 @@ public class DashboardPanel extends JPanel {
         JPanel mainRow = new JPanel(new GridLayout(1, 2, 16, 0));
         mainRow.setOpaque(false);
         mainRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        mainRow.add(buildCalendarCard(calendarMonth));
+        mainRow.add(buildCalendarCard(calendarMonth()));
         mainRow.add(buildRecentTransactionsCard());
         mainRow.setMinimumSize(new Dimension(500, 380));
         mainRow.setPreferredSize(new Dimension(880, 420));
@@ -100,22 +107,38 @@ public class DashboardPanel extends JPanel {
     }
 
     private JPanel buildAlertBanner(YearMonth month, List<Transaction> monthTx) {
-        Map<String, Double> ratios = budgetManager.getCategoryUsageRatios(month, monthTx);
-        String worstCategory = null;
+        // 전체(총액) 한도와 카테고리별 한도를 모두 후보로 놓고, 그중 가장 많이 쓴 것을 경고한다.
+        // (예전에는 카테고리별 한도만 보고 있어서, 전체 한도만 설정한 경우 아무리 초과해도
+        //  경고가 안 뜨는 문제가 있었다.)
+        String worstLabel = null;
         double worstRatio = 0;
+        boolean worstIsTotal = false;
+
+        Double totalRatio = budgetManager.getTotalUsageRatio(month, monthTx);
+        if (totalRatio != null && totalRatio > worstRatio) {
+            worstRatio = totalRatio;
+            worstLabel = "전체";
+            worstIsTotal = true;
+        }
+
+        Map<String, Double> ratios = budgetManager.getCategoryUsageRatios(month, monthTx);
         for (Map.Entry<String, Double> e : ratios.entrySet()) {
             if (e.getValue() > worstRatio) {
                 worstRatio = e.getValue();
-                worstCategory = e.getKey();
+                worstLabel = e.getKey();
+                worstIsTotal = false;
             }
         }
-        if (worstCategory == null || worstRatio < 0.8) {
+        if (worstLabel == null || worstRatio < 0.8) {
             return null;
         }
         Theme.Card card = new Theme.Card(new BorderLayout());
         card.setBackground(Theme.DANGER_BG);
         card.setOpaque(true);
-        JLabel label = new JLabel(String.format("⚠ %s 카테고리 예산의 %.0f%%를 사용했습니다.", worstCategory, worstRatio * 100));
+        String message = worstIsTotal
+                ? String.format("⚠ 전체 예산의 %.0f%%를 사용했습니다.", worstRatio * 100)
+                : String.format("⚠ %s 카테고리 예산의 %.0f%%를 사용했습니다.", worstLabel, worstRatio * 100);
+        JLabel label = new JLabel(message);
         label.setForeground(Theme.DANGER);
         label.setFont(Theme.FONT_BOLD);
         card.add(label, BorderLayout.WEST);
@@ -177,8 +200,8 @@ public class DashboardPanel extends JPanel {
         navRow.setOpaque(false);
         JButton prevBtn = Theme.secondaryButton("◀");
         JButton nextBtn = Theme.secondaryButton("▶");
-        prevBtn.addActionListener(e -> { calendarMonth = calendarMonth.minusMonths(1); refresh(); });
-        nextBtn.addActionListener(e -> { calendarMonth = calendarMonth.plusMonths(1); refresh(); });
+        prevBtn.addActionListener(e -> { calendarMonthOffset--; refresh(); });
+        nextBtn.addActionListener(e -> { calendarMonthOffset++; refresh(); });
         navRow.add(prevBtn);
         navRow.add(nextBtn);
         headerPanel.add(navRow, BorderLayout.EAST);
@@ -320,8 +343,10 @@ public class DashboardPanel extends JPanel {
     }
 
     private void onFormSaved() {
-        refresh();
+        // 스트릭 재계산(catchUpTo)을 먼저 끝내고 나서 화면을 그려야, 이번 저장이 유발한
+        // 상태 변화가 이번 갱신에 바로 반영된다 (반대 순서면 한 박자 늦게 보일 수 있었음).
         if (onChanged != null) onChanged.run();
+        refresh();
     }
 
     /** 거래 목록 테이블 모델. */
